@@ -1,0 +1,384 @@
+{
+  "name": "Vault Brain — Evidence Indexer",
+  "nodes": [
+    {
+      "id": "bc7b3ea0-127b-4f3c-9d07-0ad70d4c3470",
+      "name": "Every Hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1,
+              "triggerAtMinute": 20
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "497fea76-bb2f-45f4-ad4b-aa23f0c15db5",
+      "name": "Ensure Schema",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        224,
+        96
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CREATE TABLE IF NOT EXISTS entries (\n  id bigserial PRIMARY KEY,\n  path text NOT NULL,\n  area text,\n  heading text,\n  line_start int,\n  line_end int,\n  body text,\n  blob_sha text,\n  commit_sha text,\n  indexed_at timestamptz DEFAULT now(),\n  tsv tsvector GENERATED ALWAYS AS (\n    setweight(to_tsvector('simple', coalesce(heading, '')), 'A') ||\n    setweight(to_tsvector('simple', coalesce(body, '')), 'B') ||\n    setweight(to_tsvector('simple', coalesce(path, '')), 'C')) STORED\n);\nCREATE INDEX IF NOT EXISTS entries_tsv_idx ON entries USING gin (tsv);\nCREATE INDEX IF NOT EXISTS entries_path_idx ON entries (path);\nCREATE TABLE IF NOT EXISTS files (path text PRIMARY KEY, blob_sha text NOT NULL, commit_sha text, indexed_at timestamptz DEFAULT now());\nCREATE TABLE IF NOT EXISTS index_state (key text PRIMARY KEY, value text, updated_at timestamptz DEFAULT now());\nSELECT 1 AS ok;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "53d94405-49a2-4977-a164-ea1300fa3811",
+      "name": "Run Now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        192
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "92cd2c84-c397-4e30-b7c2-c2cb429f1600",
+      "name": "Get Indexed Files",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        448,
+        96
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce(json_object_agg(path, blob_sha), '{}'::json) AS files, count(*) AS n FROM files;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "c75def3f-de6d-41fd-bbb5-37d3c13a9015",
+      "name": "Get main Commit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        96
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/YOUR_GITHUB_USER/YOUR_NOTES_REPO/commits/main",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi"
+      },
+      "credentials": {
+        "githubApi": {
+          "id": "",
+          "name": "GitHub (notes repo)"
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "83e7e2d0-9ccf-4f07-a134-2a16366ec74b",
+      "name": "Get Tree",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        896,
+        96
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.github.com/repos/YOUR_GITHUB_USER/YOUR_NOTES_REPO/git/trees/{{ $json.commit.tree.sha }}?recursive=1",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi"
+      },
+      "credentials": {
+        "githubApi": {
+          "id": "",
+          "name": "GitHub (notes repo)"
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "859caa4f-b546-4843-b7a8-85012fd5796a",
+      "name": "Find Changed Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const indexed = $('Get Indexed Files').first().json.files || {};\nconst tree = $('Get Tree').first().json;\nif (tree.truncated) throw new Error('GitHub tree is truncated; refusing to index a partial repo');\nconst commit = $('Get main Commit').first().json.sha;\nconst md = tree.tree.filter(t => t.type === 'blob' && t.path.endsWith('.md') && !t.path.split('/').some(s => s.startsWith('.')));\nreturn md.filter(t => indexed[t.path] !== t.sha).map(t => ({ json: { path: t.path, blob_sha: t.sha, commit_sha: commit } }));"
+      }
+    },
+    {
+      "id": "cc386166-ead6-4af0-81da-3856ff2e85bf",
+      "name": "Fetch File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.github.com/repos/YOUR_GITHUB_USER/YOUR_NOTES_REPO/git/blobs/{{ $json.blob_sha }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 20,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "credentials": {
+        "githubApi": {
+          "id": "",
+          "name": "GitHub (notes repo)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "d64f110b-14b5-46d5-8508-7f231a0dbc8e",
+      "name": "Parse Entries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Parse one markdown file into entries (v2: split on ## and ###, chunk long sections). Runs per item.\nconst src = $('Find Changed Files').item.json;\nconst text = Buffer.from(($json.content || '').replace(/\\n/g, ''), 'base64').toString('utf8');\nconst lines = text.split('\\n');\nconst seg = src.path.split('/');\nconst area = seg[0] === 'projects' && seg.length > 2 ? 'projects/' + seg[1] : (seg.length > 1 ? seg[0] : 'root');\nconst fileTitle = (lines.find(l => /^# /.test(l)) || '').replace(/^# /, '').trim() || seg[seg.length - 1].replace(/\\.md$/, '');\nconst MAX_LINES = 60, PART = 40, MAX_CHARS = 20000;\n\nconst marks = []; let fence = false;\nlines.forEach((l, i) => {\n  if (/^\\s*```/.test(l)) fence = !fence;\n  if (!fence && /^#{2,3} /.test(l)) marks.push(i);\n});\n\nconst entries = [];\nconst pushRange = (heading, s, e) => {\n  const body = lines.slice(s, e + 1).join('\\n').trim();\n  if (!body) return;\n  entries.push({ area, heading: heading.slice(0, 500), line_start: s + 1, line_end: e + 1, body: body.slice(0, MAX_CHARS) });\n};\nconst section = (heading, s, e) => {\n  const n = e - s + 1;\n  if (n <= MAX_LINES) return pushRange(heading, s, e);\n  let k = 1;\n  for (let a = s; a <= e; a += PART) pushRange(`${heading} (part ${k++})`, a, Math.min(a + PART - 1, e));\n};\nif (marks.length === 0) {\n  section(fileTitle, 0, lines.length - 1);\n} else {\n  if (marks[0] > 0) section(fileTitle + ' (top of file)', 0, marks[0] - 1);\n  marks.forEach((m, k) => {\n    const end = k + 1 < marks.length ? marks[k + 1] - 1 : lines.length - 1;\n    section(lines[m].replace(/^#+\\s*/, '').trim(), m, end);\n  });\n}\nreturn { json: { path: src.path, blob_sha: src.blob_sha, commit_sha: src.commit_sha, entry_count: entries.length, entries: JSON.stringify(entries) } };\n"
+      }
+    },
+    {
+      "id": "020a5950-a86c-4da0-a804-22e860b1cb8f",
+      "name": "Replace File Entries",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1792,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH del AS (DELETE FROM entries WHERE path = $1),\nins AS (\n  INSERT INTO entries (path, area, heading, line_start, line_end, body, blob_sha, commit_sha)\n  SELECT $1, x.area, x.heading, x.line_start, x.line_end, x.body, $2, $3\n  FROM jsonb_to_recordset($4::jsonb) AS x(area text, heading text, line_start int, line_end int, body text)\n  RETURNING 1)\nINSERT INTO files (path, blob_sha, commit_sha, indexed_at) VALUES ($1, $2, $3, now())\nON CONFLICT (path) DO UPDATE SET blob_sha = EXCLUDED.blob_sha, commit_sha = EXCLUDED.commit_sha, indexed_at = now()\nRETURNING path, (SELECT count(*) FROM ins) AS entries;",
+        "options": {
+          "queryReplacement": "={{ $json.path }},{{ $json.blob_sha }},{{ $json.commit_sha }},{{ $json.entries }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      }
+    },
+    {
+      "id": "ce37120a-d92c-47dc-a20d-f63c2c9ca295",
+      "name": "Save State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2016,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO index_state (key, value, updated_at) VALUES ('last_commit', $1, now())\nON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()\nRETURNING value AS last_commit, $2::int AS files_indexed_this_run;",
+        "options": {
+          "queryReplacement": "={{ $('Get main Commit').first().json.sha }},{{ $('Replace File Entries').all().length }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "8a51c695-e237-4e67-9f06-8025f73f9fa1",
+      "name": "Drop Removed Files",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1120,
+        192
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH keep AS (SELECT jsonb_array_elements_text($1::jsonb) AS p),\nguard AS (SELECT count(*) > 100 AS ok FROM keep),\nde AS (DELETE FROM entries WHERE (SELECT ok FROM guard) AND path NOT IN (SELECT p FROM keep) RETURNING path),\ndf AS (DELETE FROM files WHERE (SELECT ok FROM guard) AND path NOT IN (SELECT p FROM keep) RETURNING path)\nSELECT (SELECT ok FROM guard) AS guard_ok, (SELECT count(*) FROM keep) AS md_files_in_repo, (SELECT count(DISTINCT path) FROM df) AS files_removed, (SELECT count(*) FROM de) AS entries_removed;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($json.tree.filter(t => t.type === 'blob' && t.path.endsWith('.md') && !t.path.split('/').some(s => s.startsWith('.'))).map(t => t.path)) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Every Hour": {
+      "main": [
+        [
+          {
+            "node": "Ensure Schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ensure Schema": {
+      "main": [
+        [
+          {
+            "node": "Get Indexed Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Now": {
+      "main": [
+        [
+          {
+            "node": "Ensure Schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Indexed Files": {
+      "main": [
+        [
+          {
+            "node": "Get main Commit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get main Commit": {
+      "main": [
+        [
+          {
+            "node": "Get Tree",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Tree": {
+      "main": [
+        [
+          {
+            "node": "Find Changed Files",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Drop Removed Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Changed Files": {
+      "main": [
+        [
+          {
+            "node": "Fetch File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch File": {
+      "main": [
+        [
+          {
+            "node": "Parse Entries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Entries": {
+      "main": [
+        [
+          {
+            "node": "Replace File Entries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Replace File Entries": {
+      "main": [
+        [
+          {
+            "node": "Save State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila"
+  }
+}

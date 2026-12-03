@@ -1,0 +1,694 @@
+{
+  "name": "Vault Brain — /ask (Telegram)",
+  "nodes": [
+    {
+      "id": "a5b0b7cf-7c68-4d2d-9bd7-44deeaf8337d",
+      "name": "Telegram In",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        0,
+        272
+      ],
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {
+          "userIds": "YOUR_TELEGRAM_CHAT_ID"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Vault Brain Bot"
+        }
+      }
+    },
+    {
+      "id": "52a197a7-7e4c-4f37-8d93-54ff5fe5da13",
+      "name": "Read Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        272
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const u = $json;\nif (u.callback_query) {\n  const parts = String(u.callback_query.data || '').split(':');\n  return { json: { kind: 'verdict', route: 1, ask_id: Number(parts[1]) || 0, verdict: parts[2] || '', query_id: u.callback_query.id, chat_id: u.callback_query.message?.chat?.id } };\n}\nconst msg = u.message || {};\nconst chatId = msg.chat?.id;\nconst raw = String(msg.text || '').trim();\nconst question = raw.replace(/^\\/ask(@\\w+)?\\s*/i, '').trim();\nif (!raw || /^\\/(start|help)\\b/i.test(raw) || !question) return { json: { kind: 'help', route: 2, chat_id: chatId } };\nconst STOP = new Set(('a an the and or but if of to in on at for from by with about into over is are was were be been being do does did done have has had what which who whom whose when where why how this that these those it its i me my we our you your he she they them their there here not no yes can could should would will shall may might must just also than then so as any all some more most very ' +\n  'ang ng mga sa si ni kay na nang at ay ba po ho daw raw din rin lang naman pa pala kasi yung iyong ito iyan iyon dito diyan doon ano sino saan kailan bakit paano ilan alin mo ko ka siya kami tayo kayo sila natin namin nila niya ko akin amin atin kanila kanya ba nga talaga dapat pwede puwede may meron wala hindi oo').split(/\\s+/));\nconst terms = [...new Set((question.toLowerCase().match(/[\\p{L}\\p{N}][\\p{L}\\p{N}_\\-]*/gu) || [])\n  .filter(t => t.length >= 2 && !STOP.has(t)))].slice(0, 12);\nif (terms.length === 0) return { json: { kind: 'help', route: 2, chat_id: chatId } };\n// Quote each term so to_tsquery treats it as one lexeme; dashes/underscores stay inside.\nconst tsq = terms.map(t => \"'\" + t.replace(/'/g, '') + \"'\").join(' | ');\nconst overview = /\\b(overview|overall|everything|lahat|summary of (all|everything)|ano[- ]ano|all (my|our|the) (projects|builds|automations)|what (have|did) (we|i) (build|built|made)|nabuild|na-build|nagawa natin)\\b/i.test(question);\nreturn { json: { kind: 'ask', route: 0, chat_id: chatId, question: question.slice(0, 500), terms, terms_str: terms.join(' '), tsq, intent: overview ? 'overview' : 'normal' } };\n"
+      }
+    },
+    {
+      "id": "6d96f3cd-c0ce-4b0f-9f68-42d3e68cbbb0",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        448,
+        256
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "ask",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.kind }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "ask"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "verdict",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.kind }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "verdict"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "help",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.kind }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "help"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "19697da3-ea0a-4325-9239-04c73aa02604",
+      "name": "Ensure Ask Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        672,
+        80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CREATE TABLE IF NOT EXISTS ask_log (\n  id bigserial PRIMARY KEY,\n  asked_at timestamptz DEFAULT now(),\n  question text,\n  tsquery text,\n  mode text,\n  hit_count int,\n  hits jsonb,\n  answer text,\n  tokens_in int DEFAULT 0,\n  tokens_out int DEFAULT 0,\n  cost_usd numeric(10,6) DEFAULT 0,\n  verdict text,\n  verdict_at timestamptz\n);\nSELECT 1 AS ok;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      }
+    },
+    {
+      "id": "7888caf0-e341-4494-acfa-7cbae6ade96d",
+      "name": "Search Index",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        896,
+        80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH q AS (SELECT to_tsquery('simple', array_to_string(ARRAY(SELECT quote_literal(w) FROM unnest(string_to_array($1, ' ')) w WHERE w <> ''), ' | ')) AS q),\nkw AS (\n  SELECT e.path, e.heading, e.line_start, e.line_end, left(e.body, 2500) AS body,\n    ((SELECT count(*) FROM unnest(string_to_array($1, ' ')) w WHERE w <> '' AND e.tsv @@ to_tsquery('simple', quote_literal(w))) * 100\n     + ts_rank_cd(e.tsv, q.q) * CASE WHEN e.heading ILIKE 'Full transcript%' OR e.path = 'learning/INDEX.md' THEN 0.3\n                                     WHEN e.path = 'projects/vault-brain/Vault Brain Design Log.md' THEN 0.5\n                                     WHEN e.path ~ '(^|/)(STATUS|START-HERE)\\.md$' THEN 1.5 ELSE 1 END)::float AS rank\n  FROM entries e, q WHERE e.tsv @@ q.q\n  ORDER BY rank DESC LIMIT (CASE WHEN $2 = 'overview' THEN 3 ELSE 8 END)),\nov AS (\n  SELECT path, heading, line_start, line_end, left(body, CASE WHEN path = 'START-HERE.md' THEN 8000 ELSE 800 END) AS body,\n    (100000 - row_number() OVER (ORDER BY (path = 'START-HERE.md') DESC, path, line_start))::float AS rank\n  FROM (SELECT e.*, row_number() OVER (PARTITION BY e.path ORDER BY e.line_start) AS rn FROM entries e\n        WHERE $2 = 'overview' AND ((e.path = 'START-HERE.md' AND e.heading = 'Projects') OR e.path ~ '^projects/[^/]+/STATUS\\.md$')) x\n  WHERE x.rn <= 2 OR x.path = 'START-HERE.md'),\nhits AS (SELECT * FROM ov UNION ALL SELECT * FROM kw)\nSELECT\n  (SELECT coalesce(sum(cost_usd), 0) FROM ask_log WHERE asked_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'Asia/Manila'))::float AS spent_today,\n  coalesce((SELECT json_agg(h ORDER BY h.rank DESC) FROM hits h), '[]'::json) AS hits;",
+        "options": {
+          "queryReplacement": "={{ $('Build Query').first().json.terms_str }},{{ $('Read Update').first().json.intent }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      }
+    },
+    {
+      "id": "ed595cac-407e-4f3c-bc15-0c0eac77b8a6",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        80
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $json;\nconst ask = $('Read Update').first().json;\nconst hits = Array.isArray(r.hits) ? r.hits : [];\nconst spent = Number(r.spent_today || 0);\nconst CAP = 0.50;\nconst mode = hits.length === 0 ? 'no_hits' : (spent >= CAP ? 'search_only' : 'ai');\nconst sources = hits.map((h, i) => ({ n: i + 1, path: h.path, heading: h.heading, line_start: h.line_start, line_end: h.line_end }));\nconst excerpts = hits.map((h, i) => `[${i + 1}] ${h.path} (lines ${h.line_start}-${h.line_end})\\nHeading: ${h.heading}\\n${h.body}`).join('\\n\\n---\\n\\n');\nconst recent = $('Build Query').first().json.recent || [];\nconst history = recent.map(t => `Q: ${t.question}\\nA: ${t.answer}`).join('\\n\\n');\nconst today = $now.setZone('Asia/Manila').toFormat('yyyy-MM-dd (cccc)');\nconst system = [\n  \"You answer Sel's questions using ONLY the numbered excerpts from her own work logs (YOUR_NOTES_REPO).\",\n  `Today is ${today}, Manila. If an excerpt describes an event or deadline that is already past, say it happened or passed; don't call it upcoming or live.`,\n  'Rules:',\n  '- The question may be a follow-up to the earlier turns shown. Use earlier turns only to understand what it refers to (e.g. which name or project); facts must still come from the excerpts.',\n  '- Use only facts in the excerpts. Never add outside knowledge or guesses.',\n  '- Cite every claim with the excerpt number in square brackets, e.g. [2].',\n  '- If the excerpts answer the question fully or partly, answer with what they say (say what is missing, if anything). Only if NOTHING in the excerpts is relevant, start your reply with exactly \"NOT IN VAULT:\" and say in one line what they do cover.',\n  '- If excerpts disagree, prefer the most recent date and say so.',\n  '- Material about a past employer is history; answer it as history.',\n  '- Reply in the language of the question (English or Taglish). Plain text only, no markdown.',\n  ask.intent === 'overview'\n    ? '- This is an overview question: cover EVERY project in the START-HERE Projects excerpt, one line each, nothing before or after. Start every line with exactly one tag: [LIVE] = running for real now; [IN PROGRESS] = being built, tested or waiting on Sel; [PARKED] = paused or blocked; [DONE] = finished or past (a project whose main event already happened, e.g. the Live event on Nov 29, and client work after 2026-11-18). Line format: \"[TAG] Name: what it is, current state [n]\". At most 18 words after the tag, one citation, no file paths, workflow IDs or record counts.'\n    : '- At most 120 words.'\n].join('\\n');\nconst request_body = {\n  model: 'claude-haiku-5-5',\n  max_tokens: ask.intent === 'overview' ? 3000 : 1200,\n  // No thinking: find-and-summarize doesn't need it, and adaptive thinking ate the whole budget on overview questions (run 62948).\n  thinking: { type: 'disabled' },\n  output_config: { effort: 'medium' },\n  system,\n  messages: [{ role: 'user', content: `${history ? 'Earlier in this chat (most recent last):\\n' + history + '\\n\\n' : ''}Question: ${ask.question}\\n\\nExcerpts:\\n\\n${excerpts}` }]\n};\nreturn { json: { mode, intent: ask.intent, spent_today: spent, question: ask.question, tsq: ask.tsq, chat_id: ask.chat_id, sources, request_body } };\n"
+      }
+    },
+    {
+      "id": "55ffffc2-c45b-46a0-8c78-80fa4e2e18df",
+      "name": "Use AI?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1344,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mode }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "ai"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "387d8398-4da6-422b-91ee-85012422c6bb",
+      "name": "Ask Haiku",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1568,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request_body) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": "Anthropic account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "f176a1b1-3647-4e97-bc95-c4e262c44e9c",
+      "name": "Format Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        80
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Runs for both branches. AI branch input = Anthropic response; other branch input = Build Prompt output.\nconst p = $('Build Prompt').first().json;\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nlet mode = p.mode;\nlet answer = '';\nlet tin = 0, tout = 0;\nif (mode === 'ai') {\n  const text = Array.isArray($json.content) ? $json.content.filter(c => c.type === 'text').map(c => c.text).join('\\n').trim() : '';\n  if (!text) { mode = 'ai_failed'; }\n  else {\n    answer = text + ($json.stop_reason === 'max_tokens' ? ' …(cut off)' : '');\n    tin = Number($json.usage?.input_tokens || 0);\n    tout = Number($json.usage?.output_tokens || 0);\n  }\n}\nconst cost = +(tin * 0.10 / 1e6 + tout * 0.50 / 1e6).toFixed(6);\nconst notInVault = mode === 'ai' && /^NOT IN VAULT:/i.test(answer);\nlet cited = [...new Set((answer.match(/\\[(\\d+)\\]/g) || []).map(m => Number(m.slice(1, -1))))].filter(n => n >= 1 && n <= p.sources.length);\nlet shown = notInVault ? p.sources.slice(0, 2) : (cited.length ? cited.map(n => p.sources[n - 1]) : p.sources.slice(0, mode === 'ai' ? 3 : 5));\nconst link = s => `https://github.com/YOUR_GITHUB_USER/YOUR_NOTES_REPO/blob/main/${s.path.split('/').map(encodeURIComponent).join('/')}#L${s.line_start}-L${s.line_end}`;\nshown = shown.slice(0, 8);\nconst srcLines = shown.map(s => `[${s.n}] <a href=\"${link(s)}\">${esc(s.path.replace(/^projects\\//, ''))} L${s.line_start}-${s.line_end}</a>\\n     ${esc(String(s.heading).slice(0, 90))}`).join('\\n');\nlet head;\nif (mode === 'no_hits') head = '🔎 Nothing in the vault matches that. (Tap <b>Gap</b> if it should be there.)';\nelse if (mode === 'search_only') head = `💸 Daily AI cap reached ($${p.spent_today.toFixed(2)} today). Search results only:`;\nelse if (mode === 'ai_failed') head = '⚠️ The AI step failed, so here are the search results only:';\nelse if (p.intent === 'overview') {\n  // Group tagged lines ourselves; the model doesn't reliably write headings.\n  const groups = { 'LIVE': [], 'IN PROGRESS': [], 'PARKED': [], 'DONE': [], 'OTHER': [] };\n  for (const raw of answer.split('\\n')) {\n    const line = raw.trim().replace(/^[-•*]\\s*/, '');\n    if (!line) continue;\n    const m = line.match(/^\\[(LIVE|IN PROGRESS|PARKED|DONE)\\]\\s*(.*)$/i);\n    if (m) groups[m[1].toUpperCase()].push(m[2]); else groups.OTHER.push(line);\n  }\n  const title = { 'LIVE': '🟢 <b>LIVE</b>', 'IN PROGRESS': '🛠 <b>IN PROGRESS</b>', 'PARKED': '⏸ <b>PARKED</b>', 'DONE': '✅ <b>DONE</b>', 'OTHER': '<b>OTHER</b>' };\n  head = Object.keys(groups).filter(k => groups[k].length).map(k => title[k] + '\\n' + groups[k].map(l => '• ' + esc(l)).join('\\n')).join('\\n\\n');\n}\nelse head = esc(answer);\nconst label = notInVault ? 'Closest matches' : 'Sources';\nconst sources_html = shown.length ? '<b>' + label + '</b>\\n' + srcLines : '';\n// Full answer; Split Message breaks it into Telegram-sized parts (no truncation).\nreturn { json: { chat_id: p.chat_id, question: p.question, tsq: p.tsq, mode, answer: answer || null, hit_count: p.sources.length,\n  hits: JSON.stringify(p.sources), tokens_in: tin, tokens_out: tout, cost_usd: cost, answer_html: head, sources_html } };\n"
+      }
+    },
+    {
+      "id": "206fb3db-b5af-477b-a3ac-c0621d818a0c",
+      "name": "Save Verdict",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        672,
+        272
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE ask_log SET verdict = $2, verdict_at = now() WHERE id = $1::bigint RETURNING id, verdict;",
+        "options": {
+          "queryReplacement": "={{ $json.ask_id }},{{ $json.verdict }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      }
+    },
+    {
+      "id": "2ffc4a65-64b9-4657-adc8-cf105b84c730",
+      "name": "Confirm Verdict",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        272
+      ],
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $('Read Update').first().json.query_id }}",
+        "additionalFields": {
+          "text": "=Saved: {{ $('Read Update').first().json.verdict }}",
+          "show_alert": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Vault Brain Bot"
+        }
+      }
+    },
+    {
+      "id": "f099ae7e-fe2d-47c6-920e-5e317f48200c",
+      "name": "Send Help",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        464
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "🧠 <b>Vault Brain</b>\nAsk me anything from your logs:\n<code>/ask what did we decide about the 3 AM ingress?</code>\n(or just type the question)\n\nUnder each answer: ✅ Good · Gap (not in the vault) · Miss (it's there but I didn't find it) · Stale (outdated).",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Vault Brain Bot"
+        }
+      }
+    },
+    {
+      "id": "1be6d475-0f2e-4c26-b9ec-3dbf12e90f87",
+      "name": "Log Ask",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2016,
+        80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ask_log (question, tsquery, mode, hit_count, hits, answer, tokens_in, tokens_out, cost_usd)\nVALUES ($1, $2, $3, $4::int, $5::jsonb, NULLIF($6, ''), $7::int, $8::int, $9::numeric)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ $json.question }},{{ $json.tsq }},{{ $json.mode }},{{ $json.hit_count }},{{ $json.hits }},{{ $json.answer ?? \"\" }},{{ $json.tokens_in }},{{ $json.tokens_out }},{{ $json.cost_usd }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      }
+    },
+    {
+      "id": "9138a8bd-5d39-473f-99f8-66e29ca18af8",
+      "name": "Send Answer",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2240,
+        80
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Format Reply').first().json.chat_id }}",
+        "text": "={{ $('Format Reply').first().json.sources_html || '👆 Tap a verdict:' }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "additionalFields": {
+                      "callback_data": "=vb:{{ $('Log Ask').first().json.id }}:good"
+                    },
+                    "text": "✅ Good"
+                  },
+                  {
+                    "additionalFields": {
+                      "callback_data": "=vb:{{ $('Log Ask').first().json.id }}:gap"
+                    },
+                    "text": "Gap"
+                  },
+                  {
+                    "additionalFields": {
+                      "callback_data": "=vb:{{ $('Log Ask').first().json.id }}:miss"
+                    },
+                    "text": "Miss"
+                  },
+                  {
+                    "additionalFields": {
+                      "callback_data": "=vb:{{ $('Log Ask').first().json.id }}:stale"
+                    },
+                    "text": "Stale"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Vault Brain Bot"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "1d893817-b855-47a6-b424-687510957a8f",
+      "name": "Split Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1900,
+        80
+      ],
+      "parameters": {
+        "jsCode": "// Telegram allows 4096 chars per message. Split the answer on line breaks into parts <= 3800 chars.\nconst f = $('Format Reply').first().json;\nconst lines = String(f.answer_html || '').split('\\n');\nconst parts = []; let cur = '';\nfor (const line of lines) {\n  let l = line;\n  while (l.length > 3800) { if (cur) { parts.push(cur); cur = ''; } parts.push(l.slice(0, 3800)); l = l.slice(3800); }\n  if ((cur ? cur.length + 1 : 0) + l.length > 3800) { parts.push(cur); cur = l; }\n  else cur = cur ? cur + '\\n' + l : l;\n}\nif (cur.trim()) parts.push(cur);\nreturn parts.map((text, i) => ({ json: { chat_id: f.chat_id, text: parts.length > 1 ? `${text}\\n\\n(${i + 1}/${parts.length})` : text } }));\n",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "a20f054a-3b24-453b-a4da-7f30986b50de",
+      "name": "Send Part",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2120,
+        80
+      ],
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $json.chat_id }}",
+        "operation": "sendMessage",
+        "resource": "message",
+        "text": "={{ $json.text }}"
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Vault Brain Bot"
+        }
+      }
+    },
+    {
+      "id": "2b127c53-bcb8-4d56-949c-6ddd16967844",
+      "name": "Get Recent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        560,
+        80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce(json_agg(x ORDER BY x.id), '[]'::json) AS recent FROM (\n  SELECT id, question, left(coalesce(answer, ''), 1200) AS answer\n  FROM ask_log\n  WHERE asked_at > now() - interval '20 minutes' AND mode = 'ai' AND answer NOT ILIKE 'NOT IN VAULT%'\n  ORDER BY id DESC LIMIT 2) x;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "",
+          "name": "Vault Brain DB"
+        }
+      }
+    },
+    {
+      "id": "4b697d63-df7e-45e4-a8ca-505e77ac7998",
+      "name": "Build Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        80
+      ],
+      "parameters": {
+        "jsCode": "// Follow-ups (\"ano name nun?\") need the previous questions' keywords. Only add them when the question looks like a follow-up.\nconst ask = $('Read Update').first().json;\nconst recent = Array.isArray($json.recent) ? $json.recent : [];\nconst STOP = new Set(('a an the and or but if of to in on at for from by with about into over is are was were be been being do does did done have has had what which who whom whose when where why how this that these those it its i me my we our you your he she they them their there here not no yes can could should would will shall may might must just also than then so as any all some more most very mean like ' +\n  'ang ng mga sa si ni kay na nang at ay ba po ho daw raw din rin lang naman pa pala kasi yung iyong ito iyan iyon dito diyan doon ano sino saan san kailan bakit paano ilan alin mo ko ka siya kami tayo kayo sila natin namin nila niya ko akin amin atin kanila kanya ba nga talaga dapat pwede puwede may meron wala hindi oo eh diba so mali tama nun yun yan').split(/\\s+/));\nconst words = s => (String(s || '').toLowerCase().match(/[\\p{L}\\p{N}][\\p{L}\\p{N}_\\-]*/gu) || []).filter(t => t.length >= 2 && !STOP.has(t));\nconst q = String(ask.question || '');\nconst looksFollowUp = (ask.terms || []).length <= 1 || /\\b(yun|yan|nun|niyan|niyon|iyon|iyan|that|it|those|this one|i mean|so|eh|edi|e di|pano yun|ano name)\\b/i.test(q);\nconst prev = looksFollowUp ? [...recent].reverse().flatMap(t => words(t.question)) : [];\nconst terms = [...new Set([...(ask.terms || []), ...prev])].slice(0, 16);\nreturn { json: { terms_str: terms.join(' '), follow_up: looksFollowUp, prev_terms: prev, recent: looksFollowUp ? recent : [] } };\n",
+        "mode": "runOnceForAllItems"
+      }
+    }
+  ],
+  "connections": {
+    "Telegram In": {
+      "main": [
+        [
+          {
+            "node": "Read Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Update": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Ensure Ask Log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Verdict",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Help",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Index": {
+      "main": [
+        [
+          {
+            "node": "Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Use AI?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use AI?": {
+      "main": [
+        [
+          {
+            "node": "Ask Haiku",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Haiku": {
+      "main": [
+        [
+          {
+            "node": "Format Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Reply": {
+      "main": [
+        [
+          {
+            "node": "Log Ask",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Verdict": {
+      "main": [
+        [
+          {
+            "node": "Confirm Verdict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Ask": {
+      "main": [
+        [
+          {
+            "node": "Split Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Message": {
+      "main": [
+        [
+          {
+            "node": "Send Part",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Part": {
+      "main": [
+        [
+          {
+            "node": "Send Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ensure Ask Log": {
+      "main": [
+        [
+          {
+            "node": "Get Recent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recent": {
+      "main": [
+        [
+          {
+            "node": "Build Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query": {
+      "main": [
+        [
+          {
+            "node": "Search Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila"
+  }
+}
